@@ -1,0 +1,10 @@
+{
+    "name": "my-pi-package",
+    "keywords": ["pi-package", "pi-extensions"],
+    "pi": {
+        "extensions": ["./agent/extensions/*.ts"],
+        "skills": [],
+        "prompts": [],
+        "themes": ["./agent/themes/*.json"]
+    }
+}
