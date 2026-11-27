@@ -1,0 +1,9 @@
+.idea
+node_modules
+dist
+
+agent/*
+!agent/extensions/
+!agent/skills/
+!agent/themes/
+
