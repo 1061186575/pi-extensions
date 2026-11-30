@@ -1,6 +1,10 @@
 {
     "name": "my-pi-package",
+    "type": "module",
     "keywords": ["pi-package", "pi-extensions"],
+    "scripts": {
+        "test": "node --experimental-strip-types --test tests/*.test.mjs"
+    },
     "pi": {
         "extensions": ["./agent/extensions/*.ts"],
         "skills": [],
