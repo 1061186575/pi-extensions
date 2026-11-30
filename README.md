@@ -1,9 +1,13 @@
-# pi-extensions
+# Pi Agent Extensions
+
+[Pi Agent](https://pi.dev/) 是一种面向开发者的极简 `AI Agent` 框架，`Extensions` 可以扩展和定制 `Pi Agent` 的功能。
 
 
-## safe-extension.ts
+## [safe-extension.ts](agent/extensions/safe-extension.ts)
 
-一个**工具调用安全守卫**扩展，挂在 pi 的 `tool_call` 生命周期事件上，在工具真正执行前决定「直接放行」还是「请用户确认」。目的是让日常只读操作（`ls`、`curl`、`git status` 等）不再打断流程，同时对可能破坏数据的操作强制人工确认。
+> 防止 Agent 执行危险命令
+
+一个**工具安全调用**的扩展，挂在 pi 的 `tool_call` 生命周期事件上，在工具真正执行前决定「直接放行」还是「请用户确认」。目的是让日常只读操作（`ls`、`curl`、`git status` 等）不再打断流程，同时对可能破坏数据的操作强制人工确认。
 
 ### 当前行为
 
@@ -52,24 +56,29 @@
 
 把原因回传给模型，模型就能据此调整方案，而不是只收到一句笼统的拒绝提示。
 
-### 用到的 pi API
-
-| API | 用途 |
-| --- | --- |
-| `pi.on("session_start", handler)` | 加载提示 |
-| `pi.on("tool_call", handler)` | 拦截并放行 / 阻止工具调用；返回 `{ block: true, reason }` 阻止执行 |
-| `ctx.cwd` | 判断路径是否在工作区 |
-| `ctx.ui.confirm(title, message)` | 确认框，返回 boolean |
-| `ctx.ui.input(title, placeholder)` | 拒绝后填写原因，取消时抛错 / 返回空 |
-| `ctx.ui.notify(message, level)` | 非阻塞通知 |
-
 ### 测试验证记录
 
 | 命令                                   | 结果 |
 |--------------------------------------| --- |
 | `ls -la`                             | 直接执行，无确认 |
-| `curl -s -m 10 http://...`           | 直接执行，无确认 |
 | `pwd && echo "---" && ls \| head -5` | 逐段白名单全过，直接执行 |
 | `node bin/index.js -h`               | 直接执行，无确认 |
 | `rm -rf /tmp/xxx`                    | 弹出确认框 → 拒绝 → 弹出原因输入框 |
-| `git push`                           | 弹出确认框（`push` 不在只读子命令白名单内） |
+
+
+## [webstorm-theme.json](agent/themes/webstorm-theme.json)
+
+> 一个像 WebStorm 的定制主题
+
+交互模式下输入 /settings，在主题选项中直接切换：
+
+```bash
+/settings
+
+  ...
+  TUI mode                          regular
+  Fullscreen exit output            transcript
+  Fullscreen scrollbar              auto
+  Fullscreen copy on select         true
+→ Theme                             webstorm-theme
+```
