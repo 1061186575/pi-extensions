@@ -1,39 +1,20 @@
 import assert from "node:assert/strict";
-import { after, before, test } from "node:test";
-import {
-    mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
+import { test } from "node:test";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
-import { execFileSync } from "node:child_process";
 import safeExtension from "../agent/extensions/safe-extension.ts";
 
-let fixture;
-let cwd;
-let outside;
-before(() => {
-    fixture = realpathSync(mkdtempSync(path.join(tmpdir(), "pi-safe-extension-")));
-    cwd = path.join(fixture, "app");
-    outside = path.join(fixture, "outside");
-    for (const dir of [cwd, outside, `${cwd}-backup`, path.join(cwd, "src")]) mkdirSync(dir);
-    writeFileSync(path.join(cwd, "src", "index.ts"), "example");
-    writeFileSync(path.join(outside, "secret"), "example");
-    symlinkSync(outside, path.join(cwd, "external"));
-    symlinkSync(path.join(cwd, "src"), path.join(cwd, "internal"));
-    symlinkSync(path.join(outside, "secret"), path.join(cwd, "external-file"));
-    symlinkSync(path.join(outside, "missing"), path.join(cwd, "dangling-file"));
-    symlinkSync(path.join(outside, "missing-dir"), path.join(cwd, "dangling-dir"));
-    symlinkSync("loop", path.join(cwd, "loop"));
-    symlinkSync(cwd, path.join(fixture, "workspace-link"));
-});
-after(() => rmSync(fixture, { recursive: true, force: true }));
+// 只测试工具调用事件，不执行样例命令，也不创建或读取文件。
+const cwd = path.resolve("/workspace/app");
 
-async function callTool(toolName, input, options = {}) {
+function registerExtension() {
     const handlers = new Map();
     safeExtension({ on: (name, handler) => handlers.set(name, handler) });
+    return handlers;
+}
+
+async function callTool(toolName, input, options = {}) {
     const confirmations = [];
-    const event = { type: "tool_call", toolCallId: "regression-test", toolName, input: { ...input } };
+    const event = { type: "tool_call", toolCallId: "test", toolName, input: { ...input } };
     const ctx = {
         cwd: options.cwd ?? cwd,
         ui: {
@@ -44,78 +25,72 @@ async function callTool(toolName, input, options = {}) {
             },
         },
     };
-    const result = await handlers.get("tool_call")(event, ctx);
-    return { result, confirmations, event };
+    const result = await registerExtension().get("tool_call")(event, ctx);
+    assert.deepEqual(event.input, input, "检查不能改写工具参数");
+    return { result, confirmations };
 }
 
-const unsafeCommands = [
-    "find . -delete", "find . -exec touch marker +", "git reset --hard", "git status",
-    "node script.js", "node -e 'process.exit()'", "env touch marker",
-    "npm run build", "npm install", "npx local-script", "pnpm run build", "yarn build",
-    "jest", "tsc", "curl -o marker https://example.invalid/file",
-    "sed -i '' 's/old/new/' config.txt", 'awk \'BEGIN {system("touch marker")}\'',
-    "sort -o marker input.txt", "uniq input.txt marker", "file -C", "date 010112002026",
-    "rg --pre touch pattern", "rg pattern", "jq -f script.jq", "rm -rf marker",
-    "pwd & touch marker", "cat <(touch marker)", "cat >(touch marker)",
-    "ls | head", "ls || touch marker", "ls && touch marker", "ls; touch marker",
-    "pwd\ntouch marker", "pwd\r\ntouch marker", "pwd\n", "pwd\\\n; touch marker",
-    "echo $(touch marker)", "echo `touch marker`", "echo ${VALUE}", "echo $VALUE",
-    "echo text > marker", "echo text >> marker", "cat < input", "pwd 2>&1",
-    "pwd # comment", "echo {a,b}", "ls *", "ls ?", "ls [a-z]", "echo ~",
-    "PATH=/tmp ls", "command ls", "'ls", 'ls "unterminated', "l's'", "ls\0",
-    "/tmp/untrusted/ls", "./ls", "subdir/ls", "/bin/../tmp/ls", "/usr/local/bin/ls",
-    "", "  ", undefined, null, 123,
-];
-for (const command of unsafeCommands) {
-    test(`requires confirmation: ${JSON.stringify(command)}`, async () => {
-        const { result, confirmations, event } = await callTool("bash", { command });
-        assert.equal(result?.block, true);
+test("会话启动提示扩展已加载", async () => {
+    const notifications = [];
+    await registerExtension().get("session_start")({}, { ui: { notify: (...args) => notifications.push(args) } });
+    assert.deepEqual(notifications, [["自定义安全扩展已加载！", "info"]]);
+});
+
+
+for (const command of [
+    "rm -rf build", "/bin/rm file", "rmdir empty", "unlink file", "mv old new",
+    "rename old new file", "shred secret", "truncate -s 0 file", "dd if=image of=/dev/disk2",
+    "mkfs.ext4 /dev/sdb", "wipefs -a /dev/sdb", "shutdown -h now", "reboot",
+    "sudo rm file", "sudo -u root /bin/mv a b", "env MODE=test rm file",
+    "command -- rm file", "exec rm file", "nohup rm file", "xargs -0 rm",
+    "find . -delete", "find . -exec rm {} \\;", "find . -execdir mv {} ../backup \\;",
+    "git reset --hard HEAD~1", "git -C /repo reset --hard", "git clean -fd",
+    "git clean --force", "git restore file", "git checkout -- file", "git checkout -f main",
+    "git branch -D old", "git push --force", "git push --force-with-lease origin main",
+    "git push origin +main", "git push origin :old", "git push --delete origin old",
+    "ls && rm file", "pwd; mv a b", "ls | xargs rm", "pwd\nrm file", "ls || rm file",
+    "(rm file)", "echo $(rm file)", "rm\\\n -rf build", "'rm' file", "r'm' file",
+    "bash -c 'rm file'", 'sh -lc "mv a b"', "echo ok # comment\nrm file",
+    "git rm file", "git mv old new", "git restore -SW file", "git > log reset --hard",
+    "echo \"$(rm file)\"", "echo `rm file`", 'echo "`mv a b`"',
+    "find . -exec echo {} \\; -exec rm {} \\;", "> log rm file",
+]) {
+    test(`危险操作要求确认：${command}`, async () => {
+        const { result, confirmations } = await callTool("bash", { command });
+        assert.deepEqual(result, { block: true, reason: "用户阻止工具调用" });
         assert.equal(confirmations.length, 1);
-        assert.equal(event.input.command, command, "unapproved commands must not be rewritten");
+        assert.ok(confirmations[0][1].includes(command));
     });
 }
 
 for (const command of [
-    "ls -la", "pwd", "cat README.md", "head -n 10 README.md", "tail -n 5 README.md",
-    "wc -l README.md", "grep -n pattern README.md", "echo 'rm is a command'",
-    "cat 'a file.txt'", 'cat "中文 文件.txt"', "ls -- -filename", "\t ls   -la\t",
-    "/bin/ls -la", "/usr/bin/wc -l README.md",
+    "ls -la", "cat README.md", "rg pattern", "find . -name '*.ts'", "find . -exec cat {} \\;",
+    "git status", "git diff", "git add .", "git commit -m update", "git push origin main",
+    "git reset --soft HEAD~1", "git clean -nd", "git restore --staged file", "git checkout main",
+    "npm install", "npm run build", "pnpm test", "yarn build", "npx tsc", "node script.js",
+    "python script.py", "curl -o file https://example.invalid/file", "mkdir -p output",
+    "touch file", "cp source destination", "sed -i '' 's/old/new/' file", "sort -o result input",
+    "ls | head", "npm test && npm run build", "pwd; ls", "pwd\nls", "pwd 2>&1",
+    "cat < input", "echo hello > output", "echo hello >> output", "echo $VALUE", "ls *.ts",
+    "PATH=/custom/bin ls", "/tmp/custom/ls", "./build", "/usr/local/bin/tool",
+    "echo 'rm file'", 'echo "mv a b"', "echo rm file", "rg 'git reset --hard' .",
+    "git commit -m 'remove rm references'", "cat rm", "echo 'a;b|rm file'",
+    "ls # rm file", "bash -c 'npm test'", "sudo echo rm", "", undefined, null, 123,
+    "git restore -S file", "git clean -ndf", "git rm -n file", "git mv --dry-run a b",
+    "echo hello > rm", "cat < rm", "echo '$(rm file)'", "echo '`rm file`'",
 ]) {
-    test(`allows a simple read-only command: ${command}`, async () => {
-        const { result, confirmations, event } = await callTool("bash", { command });
+    test(`其他命令直接放行：${JSON.stringify(command)}`, async () => {
+        const { result, confirmations } = await callTool("bash", { command });
         assert.equal(result, undefined);
         assert.equal(confirmations.length, 0);
-        assert.match(event.input.command, /^'\/(?:usr\/)?bin\/[a-z]+'/);
     });
 }
 
-test("pins the program independently of PATH and preserves quoted arguments", async () => {
-    // 只执行此处固定的 echo，用真实 Shell 验证重写后的参数；危险样例从不执行。
-    const { event, confirmations } = await callTool("bash", { command: 'echo "a\'b" \'\' "two words"' });
-    assert.equal(confirmations.length, 0);
-    const output = execFileSync("/bin/bash", ["-c", event.input.command], {
-        encoding: "utf8", env: { PATH: path.join(fixture, "untrusted-bin") },
-    });
-    assert.equal(output, "a'b  two words\n");
-});
-
-test("rejects an executable named ls and a symlink to the real ls outside trusted directories", async () => {
-    const bin = path.join(fixture, "untrusted-bin");
-    mkdirSync(bin);
-    const executable = path.join(bin, "ls");
-    writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
-    assert.equal((await callTool("bash", { command: executable })).result?.block, true);
-    rmSync(executable);
-    symlinkSync("/bin/ls", executable);
-    assert.equal((await callTool("bash", { command: executable })).result?.block, true);
-});
-
-for (const tool of ["read", "edit", "write"]) {
-    test(`${tool}: accepts relative, absolute and normalized workspace paths`, async () => {
+for (const tool of ["read", "edit", "write", "custom_file_tool"]) {
+    test(`${tool}：工作目录内直接放行，无需文件存在`, async () => {
         for (const file of [
-            "src/index.ts", "./src/index.ts", "src/../src/index.ts", "internal/index.ts",
-            path.join(cwd, "src", "index.ts"), `@${path.join(cwd, "src", "index.ts")}`,
-            pathToFileURL(path.join(cwd, "src", "index.ts")).href,
+            ".", "src/index.ts", "./src/index.ts", "src/../new/file.ts",
+            path.join(cwd, "src/index.ts"), "not-created/new.txt", "link/file.txt",
         ]) {
             const { result, confirmations } = await callTool(tool, { path: file });
             assert.equal(result, undefined, file);
@@ -123,13 +98,10 @@ for (const tool of ["read", "edit", "write"]) {
         }
     });
 
-    test(`${tool}: requires confirmation for paths that escape the workspace`, async () => {
+    test(`${tool}：目录外和无效路径要求确认`, async () => {
         for (const file of [
-            `${cwd}-backup/secret`, `${cwd}/../outside/secret`, "../outside/secret",
-            path.join(outside, "secret"), "external/secret", "external/new/subdir/file",
-            "external-file", "dangling-file", "dangling-dir/new/file", "loop/file",
-            "src/index.ts/child", "", undefined, null, 123, "src/\0file",
-            `@${outside}/secret`, pathToFileURL(path.join(outside, "secret")).href,
+            "..", "../outside/file", "src/../../outside/file", `${cwd}-backup/file`,
+            path.resolve("/outside/file"), "", undefined, null, 123, "src/\0file",
         ]) {
             const { result, confirmations } = await callTool(tool, { path: file });
             assert.equal(result?.block, true, String(file));
@@ -138,62 +110,31 @@ for (const tool of ["read", "edit", "write"]) {
     });
 }
 
-test("allows new files through existing workspace ancestors and internal symlinks", async () => {
-    for (const file of ["new/subdir/file.txt", "src/new.txt", "internal/new/subdir/file.txt"]) {
-        const { result, confirmations } = await callTool("write", { path: file });
-        assert.equal(result, undefined, file);
-        assert.equal(confirmations.length, 0);
-    }
+test("路径归属使用本次调用的 ctx.cwd", async () => {
+    const file = path.resolve("/another/project/file.ts");
+    assert.equal((await callTool("read", { path: file })).result?.block, true);
+    assert.equal((await callTool("read", { path: file }, { cwd: path.dirname(file) })).result, undefined);
 });
 
-test("supports a workspace whose cwd is a symlink", async () => {
-    const linkedCwd = path.join(fixture, "workspace-link");
-    const allowed = await callTool("write", { path: "new/file.txt" }, { cwd: linkedCwd });
-    assert.equal(allowed.result, undefined);
-    const rejected = await callTool("write", { path: "external/secret" }, { cwd: linkedCwd });
-    assert.equal(rejected.result?.block, true);
+test("不检查无路径参数的其他工具", async () => {
+    const { result, confirmations } = await callTool("custom_tool", { query: "anything" });
+    assert.equal(result, undefined);
+    assert.equal(confirmations.length, 0);
 });
 
-test("normalizes Unicode spaces before checking symlinks", async () => {
-    symlinkSync(outside, path.join(cwd, "with space"));
-    const { result } = await callTool("write", { path: "with\u202fspace/new-file" });
-    assert.equal(result?.block, true);
-});
-
-test("requires confirmation before read/edit can fall back to a different filename", async () => {
-    // Pi 的 read 会尝试把直引号替换为弯引号；变体可以是指向工作区外的链接。
-    symlinkSync(path.join(outside, "secret"), path.join(cwd, "it’s-a-file"));
-    for (const tool of ["read", "edit"]) {
-        const { result, confirmations } = await callTool(tool, { path: "it's-a-file" });
-        assert.equal(result?.block, true);
+test("用户确认后允许危险命令和目录外文件", async () => {
+    for (const [tool, input] of [["bash", { command: "rm file" }], ["write", { path: "../outside/file" }]]) {
+        const { result, confirmations } = await callTool(tool, input, { approve: true });
+        assert.equal(result, undefined);
         assert.equal(confirmations.length, 1);
     }
 });
 
-test("an unavailable workspace requires confirmation", async () => {
-    const { result } = await callTool("write", { path: "file.txt" }, { cwd: path.join(fixture, "missing") });
-    assert.equal(result?.block, true);
-});
-
-test("explicit approval permits an otherwise unsafe command without changing it", async () => {
-    const command = "node script.js";
-    const { result, confirmations, event } = await callTool("bash", { command }, { approve: true });
-    assert.equal(result, undefined);
-    assert.equal(confirmations.length, 1);
-    assert.equal(event.input.command, command);
-});
-
-test("explicit approval permits an outside path", async () => {
-    const file = path.join(outside, "secret");
-    const { result, confirmations, event } = await callTool("write", { path: file }, { approve: true });
-    assert.equal(result, undefined);
-    assert.equal(confirmations.length, 1);
-    assert.equal(event.input.path, file);
-});
-
-test("denial preserves the reason and cancellation still blocks the call", async () => {
-    const denied = await callTool("bash", { command: "node script.js" }, { reason: "  不要执行  " });
-    assert.deepEqual(denied.result, { block: true, reason: "用户阻止工具调用, 原因：不要执行" });
-    const cancelled = await callTool("bash", { command: "node script.js" }, { cancelReason: true });
-    assert.deepEqual(cancelled.result, { block: true, reason: "用户阻止工具调用" });
+test("拒绝原因会返回给调用方，取消原因输入仍然阻止调用", async () => {
+    const denied = await callTool("bash", { command: "rm file" }, { reason: "  保留文件  " });
+    assert.deepEqual(denied.result, { block: true, reason: "用户阻止工具调用, 原因：保留文件" });
+    for (const options of [{ reason: "  " }, { cancelReason: true }]) {
+        const { result } = await callTool("write", { path: "../file" }, options);
+        assert.deepEqual(result, { block: true, reason: "用户阻止工具调用" });
+    }
 });
