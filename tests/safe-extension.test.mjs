@@ -41,6 +41,11 @@ for (const command of [
     "rm -rf build", "/bin/rm file", "rmdir empty", "unlink file", "mv old new",
     "rename old new file", "shred secret", "truncate -s 0 file", "dd if=image of=/dev/disk2",
     "mkfs.ext4 /dev/sdb", "wipefs -a /dev/sdb", "shutdown -h now", "reboot",
+    "chown user:group file", "chown -R user:group directory", "/usr/sbin/chown user file",
+    "chmod +x script.sh", "chmod -R 777 directory", "/bin/chmod 600 secret",
+    "sudo chown root file", "env MODE=test chmod 644 file",
+    "touch file && chmod 600 file", "find . -exec chown user {} \\;",
+    "printf '%s\\0' file | xargs -0 chmod 644", "bash -c 'chown user file'",
     "sudo rm file", "sudo -u root /bin/mv a b", "env MODE=test rm file",
     "command -- rm file", "exec rm file", "nohup rm file", "xargs -0 rm",
     "find . -delete", "find . -exec rm {} \\;", "find . -execdir mv {} ../backup \\;",
@@ -78,6 +83,7 @@ for (const command of [
     "ls # rm file", "bash -c 'npm test'", "sudo echo rm", "", undefined, null, 123,
     "git restore -S file", "git clean -ndf", "git rm -n file", "git mv --dry-run a b",
     "echo hello > rm", "cat < rm", "echo '$(rm file)'", "echo '`rm file`'",
+    "echo 'chmod +x script.sh'", "echo chown user file", "rg 'chown|chmod' .",
 ]) {
     test(`其他命令直接放行：${JSON.stringify(command)}`, async () => {
         const { result, confirmations } = await callTool("bash", { command });

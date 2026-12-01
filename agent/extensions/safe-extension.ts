@@ -9,6 +9,7 @@ import path from "node:path";
 // 防止常见误操作，不作为 Shell 沙箱：不检查程序来源，也不分析脚本内容。
 const DANGEROUS_COMMANDS = new Set([
     "rm", "rmdir", "unlink", "mv", "rename", "shred", "truncate",
+    "chown", "chmod",
     "dd", "mkfs", "mkswap", "wipefs", "fdisk", "sfdisk", "parted",
     "shutdown", "reboot", "halt", "poweroff",
 ]);
