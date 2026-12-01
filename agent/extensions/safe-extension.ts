@@ -12,8 +12,11 @@ const DANGEROUS_COMMANDS = new Set([
     "chown", "chmod",
     "dd", "mkfs", "mkswap", "wipefs", "fdisk", "sfdisk", "parted",
     "shutdown", "reboot", "halt", "poweroff",
+    "history", "omz_history",
 ]);
 const COMMAND_WRAPPERS = new Set(["sudo", "env", "command", "builtin", "exec", "nohup", "xargs"]);
+const SHELL_COMMANDS = new Set(["sh", "bash", "zsh", "dash", "ksh"]);
+const DOWNLOAD_COMMANDS = new Set(["curl", "wget"]);
 const OPTIONS_WITH_VALUE = new Set([
     "-u", "--user", "-g", "--group", "-h", "--host", "-p", "--prompt",
     "-C", "-c", "-a", "-I", "-n", "-P", "-s", "--chdir", "--unset",
@@ -21,7 +24,7 @@ const OPTIONS_WITH_VALUE = new Set([
 
 // 保留带引号的参数，避免把 echo 'rm file' 当成删除命令。
 // 只识别常见命令边界；动态拼接、变量间接执行和脚本内部行为不在检查范围内。
-const SHELL_TOKENS = /(?:[^\s'"`\\;&|()<>]+|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|\\[\s\S])+|\n|[;&|()]|[<>]+/g;
+const SHELL_TOKENS = /(?:[^\s'"`\\;&|()<>]+|'[^']*'|"(?:\\.|[^"\\])*"|`[^`]*`|\\[\s\S])+|\n|\|\||&&|\|&|[;&|()]|[<>]+/g;
 
 function unquote(word: string): string {
     return word.replace(/'([^']*)'|"((?:\\.|[^"\\])*)"|\\([\s\S])/g,
@@ -45,13 +48,16 @@ function skipOptions(words: string[], start: number): number {
     return index;
 }
 
-function isDangerousInvocation(words: string[]): boolean {
+function getInvocation(words: string[]): { command: string; args: string[] } {
     let index = skipOptions(words, 0);
     while (COMMAND_WRAPPERS.has(path.basename(words[index] ?? ""))) {
         index = skipOptions(words, index + 1);
     }
-    const command = path.basename(words[index] ?? "");
-    const args = words.slice(index + 1);
+    return { command: path.basename(words[index] ?? ""), args: words.slice(index + 1) };
+}
+
+function isDangerousInvocation(words: string[]): boolean {
+    const { command, args } = getInvocation(words);
     if (DANGEROUS_COMMANDS.has(command) || command.startsWith("mkfs.")) return true;
 
     if (command === "find") {
@@ -61,7 +67,7 @@ function isDangerousInvocation(words: string[]): boolean {
             && isDangerousInvocation(args.slice(index + 1)));
     }
 
-    if (["sh", "bash", "zsh", "dash", "ksh"].includes(command)) {
+    if (SHELL_COMMANDS.has(command)) {
         const script = args.findIndex((arg) => /^-[a-z]*c[a-z]*$/.test(arg));
         if (script !== -1) return hasDangerousCommand(args[script + 1]);
     }
@@ -92,6 +98,16 @@ function hasDangerousCommand(command: unknown): boolean {
     const words: string[] = [];
     let comment = false;
     let redirectTarget = false;
+    let pipelineHasDownload = false;
+
+    // 在同一管道内追踪下载命令，也覆盖 curl | ... | sudo bash。
+    function isDangerousStage(): boolean {
+        const { command } = getInvocation(words);
+        if (pipelineHasDownload && SHELL_COMMANDS.has(command)) return true;
+        if (DOWNLOAD_COMMANDS.has(command)) pipelineHasDownload = true;
+        return isDangerousInvocation(words);
+    }
+
     for (const match of command.replace(/\\\r?\n/g, "").matchAll(SHELL_TOKENS)) {
         const token = match[0];
         if (token === "\n") comment = false;
@@ -107,8 +123,12 @@ function hasDangerousCommand(command: unknown): boolean {
         }
         if (/^[<>]+$/.test(token)) {
             redirectTarget = true;
-        } else if (/^[\n;&|()]$/.test(token)) {
-            if (isDangerousInvocation(words)) return true;
+        } else if (/^(?:[\n;&|()]|&&|\|\||\|&)$/.test(token)) {
+            if (isDangerousStage()) return true;
+            // || 是条件执行，不是管道；管道后的换行仍属于同一条命令。
+            const continuesPipeline = token === "|" || token === "|&"
+                || (token === "\n" && words.length === 0);
+            if (!continuesPipeline) pipelineHasDownload = false;
             words.length = 0;
             redirectTarget = false;
         } else if (redirectTarget) {
@@ -117,7 +137,7 @@ function hasDangerousCommand(command: unknown): boolean {
             words.push(unquote(token));
         }
     }
-    return isDangerousInvocation(words);
+    return isDangerousStage();
 }
 
 function isWorkspacePath(input: unknown, cwd: string): boolean {
